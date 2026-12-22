@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <title>TDM PUBG GLB Viewer</title>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #111; }
+    #hud {
+      position: fixed; top: 12px; left: 12px; color: #fff;
+      font: 13px/1.4 monospace; background: rgba(0,0,0,.55);
+      padding: 8px 10px; border-radius: 6px;
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="hud">Yükleniyor...</div>
+  <script type="module">
+    import * as THREE from 'three';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x1b1e24);
+
+    const camera = new THREE.PerspectiveCamera(65, innerWidth / innerHeight, 0.1, 2000);
+    camera.position.set(0, 10, 25);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setSize(innerWidth, innerHeight);
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    document.body.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x444455, 1.2));
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.6);
+    dirLight.position.set(30, 50, 20);
+    scene.add(dirLight);
+
+    const hud = document.getElementById('hud');
+
+    function optimizeByMaterial(root) {
+      const groups = new Map();
+      root.updateMatrixWorld(true);
+
+      root.traverse((obj) => {
+        if (!obj.isMesh || !obj.geometry) return;
+        const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+        const g = obj.geometry.clone();
+        g.applyMatrix4(obj.matrixWorld);
+
+        // Merge için ortak attribute'ları normalize et
+        const normalized = new THREE.BufferGeometry();
+        if (g.attributes.position) normalized.setAttribute('position', g.attributes.position);
+        if (g.attributes.normal) normalized.setAttribute('normal', g.attributes.normal);
+        if (g.attributes.uv) normalized.setAttribute('uv', g.attributes.uv);
+        if (!normalized.attributes.normal) normalized.computeVertexNormals();
+
+        const key = mat ? mat.uuid : 'default';
+        if (!groups.has(key)) groups.set(key, { mat, geos: [] });
+        groups.get(key).geos.push(normalized.index ? normalized.toNonIndexed() : normalized);
+      });
+
+      const mergedGroup = new THREE.Group();
+      for (const { mat, geos } of groups.values()) {
+        try {
+          const merged = mergeGeometries(geos, false);
+          if (merged) {
+            const mesh = new THREE.Mesh(merged, mat || new THREE.MeshStandardMaterial());
+            mergedGroup.add(mesh);
+          }
+        } catch (_) {}
+      }
+      return mergedGroup;
+    }
+
+    const loader = new GLTFLoader();
+    loader.load(
+      './tdm_pubg.glb',
+      (gltf) => {
+        const rawCount = gltf.scene.children.length;
+        const optimized = optimizeByMaterial(gltf.scene);
+        scene.add(optimized);
+
+        const box = new THREE.Box3().setFromObject(optimized);
+        const center = box.getCenter(new THREE.Vector3());
+        const size = box.getSize(new THREE.Vector3());
+        controls.target.copy(center);
+        camera.position.copy(center).add(new THREE.Vector3(0, size.y * 0.4 + 5, Math.max(size.x, size.z) * 0.6));
+
+        hud.textContent = `Yüklendi | Birleşik Mesh: ${optimized.children.length} (Ham kök: ${rawCount})`;
+      },
+      (xhr) => {
+        if (xhr.total) hud.textContent = `İniyor: %${Math.round((xhr.loaded / xhr.total) * 100)}`;
+      },
+      (err) => {
+        hud.textContent = 'Hata: GLB yüklenemedi (dosya bozuk veya CORS/sunucu yok).';
+        console.error(err);
+      }
+    );
+
+    addEventListener('resize', () => {
+      camera.aspect = innerWidth / innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight);
+    });
+
+    (function animate() {
+      requestAnimationFrame(animate);
+      controls.update();
+      renderer.render(scene, camera);
+    })();
+  </script>
+</body>
+</html>
